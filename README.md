@@ -12,11 +12,11 @@ Use Python 3.11 through 3.13. Dependencies are frozen in `uv.lock`.
 uv sync --frozen --extra test
 uv run --frozen --extra test pytest -q
 python scripts/source_checks.py
-python -m datamate.preparation --train-root /private/original/train --cache-train /private/cache/train --legacy-candidates /private/legacy/train_sft_final.jsonl --tokenizer /private/tokenizer/tokenizer.json --output /private/prepared
+python -m datamate.preparation --train-root /private/original/train --cache-train /private/cache/train --legacy-candidates /private/legacy/train_sft_final.jsonl --legacy-origin /private/legacy/original_candidates.jsonl --tokenizer /private/tokenizer/tokenizer.json --output /private/prepared
 python -m datamate.cli validate --artifacts /private/prepared
 ```
 
-The development partition freezes 10% of grouped original TRAIN questions before candidate selection. Duplicate question/business/date groups stay together. API generation excludes this development partition. Legacy programs must have exact original TRAIN identity and prompt provenance and are independently executed again; legacy prompts and expected answers are discarded. Overlength programs are rejected without truncation.
+The development partition freezes 10% of grouped original TRAIN questions before candidate selection. Duplicate question/business/date groups stay together. API generation excludes this development partition. Legacy programs must have exact original TRAIN identity, the exact official question/date in the original upstream prompt, and an identical SQL program traced from that source. A later reconstructed prompt cannot establish upstream provenance. Programs lacking this lineage are rejected. Accepted programs require independent sandbox execution; hash-bound execution evidence from a prior verified preparation can be imported after rechecking the original questions, gold, cache and program. Legacy prompts and expected answers are discarded. Overlength programs are rejected without truncation.
 
 Preparation writes `train_manifest.json`, `train_sft.jsonl`, `development_sft.jsonl`, `execution_journal.jsonl`, `rejected_candidates.jsonl`, `development_split_manifest.json`, `preparation_report.json`, and `artifact_hashes.json`. Manifests bind original questions, official answers, source files, cache files, programs, and execution outcomes.
 

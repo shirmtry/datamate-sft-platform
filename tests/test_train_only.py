@@ -23,7 +23,7 @@ def official():
              "cache_sha256": "synthetic-cache-hash", "outcome": {"ok": True, "answer": {"type": "number", "answer": 6}}, "matched_official_train_gold": True}
     row = {**q, "expected": g, "source_split": "train", "program_sha256": sha(code),
            "messages": [{"role":"system","content":"Calculate"}, {"role":"user","content":"2025-01-03 Total?"}, {"role":"assistant","content":code}],
-           "provenance": {"question_sha256":entry["question_sha256"], "gold_sha256":entry["gold_sha256"]}}
+           "provenance": {"question_sha256":entry["question_sha256"], "gold_sha256":entry["gold_sha256"], "verification":"external_api_fresh_sandbox_execution"}}
     return allow, row, {event["candidate_sha256"]: event}
 
 
@@ -187,3 +187,28 @@ def test_docker_build_gate_rejects_incomplete_evidence(mutation):
 
 def test_independent_acceptance_boundaries():
     assert release_gate(accepted_manifest())
+
+
+def test_original_upstream_prompt_required_for_legacy_lineage(tmp_path):
+    from datamate.preparation import original_legacy_index, require_original_lineage
+    from datamate.provenance import dump_jsonl
+    q={"id":"synthetic_train", "business_id":"biz_fixture", "as_of_date":"2025-01-03", "question":"Exact original question?"}
+    p=tmp_path/"legacy.jsonl"
+    base={"id":q["id"],"business_id":q["business_id"],"messages":[{"role":"user","content":"2025-01-03 Exact original question?"},{"role":"assistant","content":"SELECT SUM(amount) FROM lines"}]}
+    dump_jsonl(p,[base]);index,rejected=original_legacy_index(p,{q['id']:q})
+    assert not rejected
+    assert require_original_lineage(q['id'],"result=sql_answer('SELECT SUM(amount) FROM lines','number')",index)
+    with pytest.raises(ValueError,match="no exact original"):
+        require_original_lineage(q['id'],"result=sql_answer('SELECT 6 FROM lines','number')",index)
+    base['messages'][0]['content']='2025-01-03 A reworded question'
+    dump_jsonl(p,[base]);index,rejected=original_legacy_index(p,{q['id']:q})
+    assert len(rejected)==1
+    with pytest.raises(ValueError,match="no exact original"):
+        require_original_lineage(q['id'],"result=sql_answer('SELECT SUM(amount) FROM lines','number')",index)
+
+
+def test_reconstructed_prompt_cannot_prove_legacy_source(official):
+    allow,row,journal=official
+    row['provenance']['verification']='fresh_independent_sandbox_execution'
+    with pytest.raises(ValueError,match="upstream TRAIN prompt"):
+        allow.validate_sft(row,journal)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import ast
 import json
 from pathlib import Path
 import re
@@ -153,6 +154,15 @@ class TrainAllowlist:
         proof = row["provenance"]
         if proof.get("question_sha256") != self.entries[q["id"]]["question_sha256"] or proof.get("gold_sha256") != self.entries[q["id"]]["gold_sha256"]:
             raise ValueError("SFT provenance checksum mismatch")
+        if proof.get("verification") == "fresh_independent_sandbox_execution":
+            calls = [n for n in ast.walk(ast.parse(code)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="sql_answer"]
+            if len(calls)!=1 or not calls[0].args or not isinstance(calls[0].args[0],ast.Constant) or not isinstance(calls[0].args[0].value,str):
+                raise ValueError("Legacy SQL lineage missing")
+            lineage = self.manifest.get("legacy_sql_lineage",{}).get(sha(q["id"]+calls[0].args[0].value.strip()))
+            if not lineage or proof.get("original_legacy_lineage") != lineage:
+                raise ValueError("Original upstream TRAIN prompt/SQL provenance missing")
+        elif proof.get("verification") != "external_api_fresh_sandbox_execution":
+            raise ValueError("Unsupported candidate provenance")
         signature = sha(q["id"] + code)
         evidence = journal.get(signature)
         if not evidence or evidence.get("source_split") != "train" or evidence.get("id") != q["id"] or evidence.get("program_sha256") != sha(code):
