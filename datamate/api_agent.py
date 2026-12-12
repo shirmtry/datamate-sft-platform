@@ -30,6 +30,7 @@ class ExternalTrainAgent:
     MAX_REQUEST_ATTEMPTS = 3
     MIN_REQUEST_INTERVAL_SECONDS = 1.0
     MAX_RETRY_DELAY_SECONDS = 16.0
+    MAX_COMPLETION_TOKENS = 3072
 
     def __init__(self, artifacts, model, tokenizer, transport=None, provider="configured"):
         self.root = Path(artifacts).resolve()
@@ -78,7 +79,7 @@ class ExternalTrainAgent:
         if parsed.scheme != "https" or parsed.username or parsed.password or parsed.query:
             raise ApiBlocked("Secure HTTPS API base URL required")
         endpoint = "/chat/completions" if provider == "groq" else "/responses"
-        payload = ({"model":self.model,"messages":messages,"max_completion_tokens":6000,"temperature":0}
+        payload = ({"model":self.model,"messages":messages,"max_completion_tokens":self.MAX_COMPLETION_TOKENS,"temperature":0}
                    if provider == "groq" else {"model":self.model,"input":messages,"max_output_tokens":1800,"store":False})
         attempts = []
         response = None
@@ -122,8 +123,10 @@ class ExternalTrainAgent:
         text = text or payload.get("output_text", "")
         if not text:
             raise ApiBlocked("API returned no candidate program")
+        choice=payload.get("choices", [{}])[0] if provider=="groq" else {}
         return text, {"http_status":response.status_code,"provider":provider,"endpoint":endpoint,
                       "model":payload.get("model",self.model),"usage":payload.get("usage",{}),
+                      "finish_reason":choice.get("finish_reason"),
                       "request_attempts":attempts}
 
     def generate(self, identifier):
@@ -131,8 +134,14 @@ class ExternalTrainAgent:
         q = self.allow.require(identifier, partition="train", split="train")
         schema_path = self.root / "cache/train" / (q["business_id"] + ".schema.txt")
         messages = build_messages(q, self.root / "source", schema_path.read_text(encoding="utf-8"))
+        messages[0]["content"] += ("\n\nCandidate-generation contract: return exactly one read-only SQL SELECT or WITH query, "
+            "without markdown, commentary, imports, helper definitions, or multiple alternatives. "
+            "Use only tables and columns in the supplied TRAIN schema. Do not write Python or access files, "
+            "processes, or networks. The verifier wraps the SQL in the approved result formatter.")
         started = time.monotonic()
         text, api = self.transport(messages)
+        if api.get("finish_reason") == "length":
+            raise ApiBlocked("API response reached its completion limit; candidate was not executed")
         code = extract_code(text)
         gold = self.allow.golds[identifier]
         if re.match(r"(?is)^\s*(SELECT|WITH)\b", code):

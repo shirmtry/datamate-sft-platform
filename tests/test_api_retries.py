@@ -52,6 +52,7 @@ def test_429_retries_are_bounded_and_then_return_supported_groq_response(monkeyp
 
     assert text == "SELECT 1"
     assert metadata["endpoint"] == "/chat/completions"
+    assert value.MAX_COMPLETION_TOKENS == 3072
     assert len(metadata["request_attempts"]) == 2
     assert metadata["request_attempts"][0]["retry_delay_seconds"] == 2
     assert len(value.session.calls) == 2
