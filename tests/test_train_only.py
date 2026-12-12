@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from datamate.api_agent import ExternalTrainAgent
+from datamate.api_agent import ApiBlocked, ExternalTrainAgent
 from datamate.gates import inspect_inputs, release_gate, training_gate
 from datamate.provenance import (POLICY, TrainAllowlist, canonical, development_split,
                                  dump_json, file_sha, index_unique, load_jsonl, sha)
@@ -61,6 +61,50 @@ def test_api_rejects_heldout_development_before_transport(official):
     agent.transport = lambda *_: pytest.fail("Development data reached external API")
     with pytest.raises(ValueError, match="held-out"):
         agent.generate(row["id"])
+
+
+@pytest.mark.parametrize("answer,accepted", [(6,True),(999,False)])
+@pytest.mark.parametrize("language", ["sql","python"])
+def test_api_candidate_requires_real_sandbox_and_gold(official,tmp_path,answer,accepted,language):
+    import sqlite3
+    allow,row,journal=official
+    cache=tmp_path/"cache/train";cache.mkdir(parents=True)
+    with sqlite3.connect(cache/"biz_fixture.sqlite") as con:
+        con.executescript("CREATE TABLE lines(amount INTEGER);INSERT INTO lines VALUES(1),(2),(3);")
+    allow.manifest["cache_files"]["train/biz_fixture.sqlite"]=file_sha(cache/"biz_fixture.sqlite")
+    (cache/"biz_fixture.schema.txt").write_text('TABLE lines (amount INTEGER)',encoding="utf-8")
+    source=tmp_path/"source";source.mkdir()
+    (source/"calendar.csv").write_text("date,weekday,lunar_day,lunar_month,lunar_year,lunar_leap,holiday\n2025-01-03,5,4,12,2024,false,\n",encoding="utf-8")
+    (source/"rulebook.md").write_text("Synthetic summation rules.",encoding="utf-8")
+    agent=ExternalTrainAgent.__new__(ExternalTrainAgent);agent.allow=allow;agent.root=tmp_path;agent.model="synthetic-model"
+    code="SELECT SUM(amount) FROM lines" if answer==6 else "SELECT SUM(amount)+993 FROM lines"
+    if language=="python":code=f"result=sql_answer({code!r},'number')"
+    agent.transport=lambda messages:(code,{"http_status":200,"model":"synthetic-model"})
+    class Tokenizer:
+        def encode(self,text):
+            class Encoded:ids=[1,2,3]
+            return Encoded()
+    agent.tokenizer=Tokenizer()
+    event,sft,rejection=agent.generate(row["id"])
+    assert event["outcome"]["ok"]
+    assert event["sandbox"]["pid"]!=__import__('os').getpid()
+    assert bool(sft)==accepted
+    assert event["matched_official_train_gold"]==accepted
+    assert bool(rejection)!=accepted
+
+
+def test_api_quota_error_redacts_reflected_credentials(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY","synthetic-private-credential-value")
+    monkeypatch.setenv("OPENAI_BASE_URL","https://synthetic.invalid/v1")
+    agent=ExternalTrainAgent.__new__(ExternalTrainAgent);agent.model="synthetic-model"
+    class Response:
+        status_code=429
+        text="synthetic-private-credential-value"
+    class Session:
+        def post(self,*args,**kwargs):return Response()
+    agent.session=Session()
+    with pytest.raises(ApiBlocked,match="HTTP 429") as result:agent._request([])
+    assert "credential" not in str(result.value)
 
 
 @pytest.mark.parametrize("mutation", ["gold", "question", "program", "journal", "failed_execution", "wrong_answer", "cache"])

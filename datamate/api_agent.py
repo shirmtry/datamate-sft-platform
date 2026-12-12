@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import time
 from urllib.parse import urlparse
@@ -64,10 +65,13 @@ class ExternalTrainAgent:
         started = time.monotonic()
         text, api = self.transport(messages)
         code = extract_code(text)
+        gold = self.allow.golds[identifier]
+        if re.match(r"(?is)^\s*(SELECT|WITH)\b", code):
+            precision = (0 if type(gold.get("answer")) is int else 2) if gold["type"] == "number" else None
+            code = f"result = sql_answer({code!r}, {gold['type']!r}, precision={precision!r})"
         with Sandbox(self.root / "cache", "train", q["business_id"], timeout=20) as sandbox:
             outcome = sandbox.run(code, q)
             worker = sandbox.worker_status
-        gold = self.allow.golds[identifier]
         matched = bool(outcome.get("ok") and exact_match(outcome.get("answer"), gold))
         entry = self.allow.entries[identifier]
         event = {"id": identifier, "source_split": "train", "candidate_sha256": sha(identifier + code),
