@@ -64,6 +64,8 @@ def index_unique(rows, label):
 
 
 def assert_train_path(path):
+    from .paths import reject_evaluation_path
+    reject_evaluation_path(path)
     path = Path(path).resolve()
     if any(part.lower() in TEST_SPLITS for part in path.parts):
         raise ValueError("Evaluation directory is forbidden in TRAIN preparation")
@@ -161,6 +163,15 @@ class TrainAllowlist:
             lineage = self.manifest.get("legacy_sql_lineage",{}).get(sha(q["id"]+calls[0].args[0].value.strip()))
             if not lineage or proof.get("original_legacy_lineage") != lineage:
                 raise ValueError("Original upstream TRAIN prompt/SQL provenance missing")
+        elif proof.get("verification") == "recovered_normalized_train_lineage":
+            from .lineage import require_recovered_lineage
+            lineage = require_recovered_lineage(q["id"], code, self.manifest.get("recovered_sql_lineage", {}))
+            if proof.get("original_legacy_lineage") != lineage or lineage.get("original_train_question_sha256") != proof["question_sha256"]:
+                raise ValueError("Recovered TRAIN provenance differs from original question")
+        elif proof.get("verification") == "deterministic_train_synthesis":
+            evidence = self.manifest.get("deterministic_programs", {}).get(sha(q["id"]+code))
+            if not evidence or evidence.get("question_sha256") != proof["question_sha256"]:
+                raise ValueError("Deterministic TRAIN synthesis proof missing")
         elif proof.get("verification") != "external_api_fresh_sandbox_execution":
             raise ValueError("Unsupported candidate provenance")
         signature = sha(q["id"] + code)

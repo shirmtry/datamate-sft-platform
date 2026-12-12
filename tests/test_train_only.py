@@ -96,7 +96,9 @@ def test_api_candidate_requires_real_sandbox_and_gold(official,tmp_path,answer,a
 def test_api_quota_error_redacts_reflected_credentials(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY","synthetic-private-credential-value")
     monkeypatch.setenv("OPENAI_BASE_URL","https://synthetic.invalid/v1")
+    monkeypatch.setattr("datamate.api_agent.time.sleep", lambda _seconds: None)
     agent=ExternalTrainAgent.__new__(ExternalTrainAgent);agent.model="synthetic-model"
+    agent.request_log=[];agent._request_lock=__import__('threading').Lock();agent._next_request_at=0.0
     class Response:
         status_code=429
         text="synthetic-private-credential-value"

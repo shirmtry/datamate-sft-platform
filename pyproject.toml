@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-train = ["torch==2.11.0", "transformers==4.51.3", "peft==0.15.2", "accelerate==1.6.0", "bitsandbytes==0.45.5"]
+train = ["torch==2.6.0", "transformers==4.51.3", "peft==0.15.2", "accelerate==1.6.0", "bitsandbytes==0.45.5"]
 test = ["pytest==8.4.2"]
 
 [project.scripts]

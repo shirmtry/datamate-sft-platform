@@ -193,9 +193,5 @@ def build_messages(q, split_root, schema_text, extra_rulebook=""):
             rule_path = candidates[0] if candidates else rule_path
         if rule_path.exists():
             extra_rulebook = rule_path.read_text(encoding="utf-8-sig")
-    content = (f"business_id={q['business_id']}\nas_of_date={q['as_of_date']}\n"
-               + build_time_anchors(q["as_of_date"]) + "\n" + relevant_schema(schema_text, q) + "\n"
-               + calendar_context(split_root / "calendar.csv", q["as_of_date"]) + "\n"
-               + ("RULEBOOK (nguyên văn các mục áp dụng):\n" + (relevant_rulebook(extra_rulebook, q["question"]) or extra_rulebook) + "\n" if extra_rulebook else "")
-               + "QUESTION: " + q["question"])
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    from .compact_context import complete_messages
+    return complete_messages(q, split_root, schema_text, extra_rulebook)

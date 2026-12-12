@@ -6,8 +6,11 @@ import json
 import os
 import re
 from pathlib import Path
+import threading
 import time
 from urllib.parse import urlparse
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 
 import requests
 
@@ -24,7 +27,11 @@ class ApiBlocked(RuntimeError):
 
 
 class ExternalTrainAgent:
-    def __init__(self, artifacts, model, tokenizer, transport=None):
+    MAX_REQUEST_ATTEMPTS = 3
+    MIN_REQUEST_INTERVAL_SECONDS = 1.0
+    MAX_RETRY_DELAY_SECONDS = 16.0
+
+    def __init__(self, artifacts, model, tokenizer, transport=None, provider="configured"):
         self.root = Path(artifacts).resolve()
         validate_artifacts(self.root)
         self.allow = TrainAllowlist.from_artifacts(self.root)
@@ -32,30 +39,92 @@ class ExternalTrainAgent:
         self.tokenizer = tokenizer
         self.transport = transport or self._request
         self.session = requests.Session()
+        self.provider = provider
+        self.request_log = []
+        self._request_lock = threading.Lock()
+        self._next_request_at = 0.0
+
+    def _rate_limit(self):
+        now = time.monotonic()
+        with self._request_lock:
+            delay = max(0.0, self._next_request_at - now)
+            self._next_request_at = max(now, self._next_request_at) + self.MIN_REQUEST_INTERVAL_SECONDS
+        if delay:
+            time.sleep(delay)
+
+    @classmethod
+    def _retry_delay(cls, response, attempt):
+        delay = min(2 ** (attempt - 1), cls.MAX_RETRY_DELAY_SECONDS)
+        value = getattr(response, "headers", {}).get("Retry-After")
+        if value:
+            try:
+                delay = max(delay, float(value))
+            except (TypeError, ValueError):
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                    delay = max(delay, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        return min(max(0.0, delay), cls.MAX_RETRY_DELAY_SECONDS)
 
     def _request(self, messages):
-        key = os.environ.get("OPENAI_API_KEY")
+        provider = getattr(self, "provider", "configured")
+        key_name = "GROQ_API_KEY" if provider == "groq" else "OPENAI_API_KEY"
+        key = os.environ.get(key_name)
         if not key:
-            raise ApiBlocked("OPENAI_API_KEY is absent")
-        base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            raise ApiBlocked(key_name + " is absent")
+        base = ("https://api.groq.com/openai/v1" if provider == "groq" else os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
         parsed = urlparse(base)
         if parsed.scheme != "https" or parsed.username or parsed.password or parsed.query:
             raise ApiBlocked("Secure HTTPS API base URL required")
-        try:
-            response = self.session.post(base + "/responses", headers={"Authorization": "Bearer " + key},
-                json={"model": self.model, "input": messages, "max_output_tokens": 1800, "store": False}, timeout=(15, 150))
-        except requests.RequestException as exc:
-            raise ApiBlocked("API transport failure: " + type(exc).__name__) from None
-        if response.status_code != 200:
-            # Avoid saving response bodies, which can reflect credentials or input data.
-            raise ApiBlocked("API generation unavailable; HTTP " + str(response.status_code))
+        endpoint = "/chat/completions" if provider == "groq" else "/responses"
+        payload = ({"model":self.model,"messages":messages,"max_completion_tokens":6000,"temperature":0}
+                   if provider == "groq" else {"model":self.model,"input":messages,"max_output_tokens":1800,"store":False})
+        attempts = []
+        response = None
+        for attempt in range(1, self.MAX_REQUEST_ATTEMPTS + 1):
+            self._rate_limit()
+            try:
+                response = self.session.post(base + endpoint, headers={"Authorization": "Bearer " + key},
+                    json=payload, timeout=(15, 90))
+            except requests.RequestException as exc:
+                attempts.append({"attempt":attempt,"http_status":None,"transport_error":type(exc).__name__})
+                self.request_log.append({"provider":provider,"endpoint":endpoint,**attempts[-1]})
+                if attempt == self.MAX_REQUEST_ATTEMPTS or not isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+                    raise ApiBlocked("API transport failure: " + type(exc).__name__) from None
+                delay = min(2 ** (attempt - 1), self.MAX_RETRY_DELAY_SECONDS)
+                attempts[-1]["retry_delay_seconds"] = delay
+                self.request_log[-1]["retry_delay_seconds"] = delay
+                time.sleep(delay)
+                continue
+            status = response.status_code
+            entry = {"attempt":attempt,"http_status":status}
+            attempts.append(entry)
+            self.request_log.append({"provider":provider,"endpoint":endpoint,**entry})
+            if status == 200:
+                break
+            # Permission and request errors are terminal; only transient overload/server
+            # responses receive a bounded retry. Never log response bodies or credentials.
+            if status != 429 and not 500 <= status <= 599:
+                raise ApiBlocked("API generation unavailable; HTTP " + str(status))
+            if attempt == self.MAX_REQUEST_ATTEMPTS:
+                raise ApiBlocked("API generation unavailable; HTTP " + str(status) + " after bounded retries")
+            delay = self._retry_delay(response, attempt)
+            attempts[-1]["retry_delay_seconds"] = delay
+            self.request_log[-1]["retry_delay_seconds"] = delay
+            time.sleep(delay)
+        if response is None or response.status_code != 200:
+            raise ApiBlocked("API generation unavailable after bounded retries")
         payload = response.json()
-        text = "".join(c.get("text", "") for item in payload.get("output", [])
+        text = (payload.get("choices", [{}])[0].get("message", {}).get("content", "") if provider == "groq" else "")
+        text = text or "".join(c.get("text", "") for item in payload.get("output", [])
                        for c in item.get("content", []) if c.get("type") == "output_text")
         text = text or payload.get("output_text", "")
         if not text:
             raise ApiBlocked("API returned no candidate program")
-        return text, {"http_status": response.status_code, "model": payload.get("model", self.model), "usage": payload.get("usage", {})}
+        return text, {"http_status":response.status_code,"provider":provider,"endpoint":endpoint,
+                      "model":payload.get("model",self.model),"usage":payload.get("usage",{}),
+                      "request_attempts":attempts}
 
     def generate(self, identifier):
         # Identity and partition are checked before reading any prompt or calling transport.
@@ -71,7 +140,7 @@ class ExternalTrainAgent:
             code = f"result = sql_answer({code!r}, {gold['type']!r}, precision={precision!r})"
         with Sandbox(self.root / "cache", "train", q["business_id"], timeout=20) as sandbox:
             outcome = sandbox.run(code, q)
-            worker = sandbox.worker_status
+            worker = getattr(sandbox, "worker_status", {"started":False})
         matched = bool(outcome.get("ok") and exact_match(outcome.get("answer"), gold))
         entry = self.allow.entries[identifier]
         event = {"id": identifier, "source_split": "train", "candidate_sha256": sha(identifier + code),
@@ -100,13 +169,15 @@ class ExternalTrainAgent:
         return event, row, rejection
 
 
-def run(artifacts, model, tokenizer_path, identifiers, report_path):
+def run(artifacts, model, tokenizer_path, identifiers, report_path, provider="configured"):
     from tokenizers import Tokenizer
     root = Path(artifacts)
-    report = {"status": "PASSED", "api_key_present": bool(os.environ.get("OPENAI_API_KEY")),
+    report = {"status": "PASSED", "api_key_present": bool(os.environ.get("GROQ_API_KEY" if provider=="groq" else "OPENAI_API_KEY")),
+              "provider":provider,
               "model": model, "attempted": 0, "accepted": 0, "rejected": 0, "test_records_sent": 0,
-              "heldout_development_records_sent": 0, "events": [], "artifact_root": str(root.resolve())}
-    agent = ExternalTrainAgent(root, model, Tokenizer.from_file(str(tokenizer_path)))
+              "heldout_development_records_sent": 0, "events": [], "request_log": [], "artifact_root": str(root.resolve())}
+    agent = ExternalTrainAgent(root, model, Tokenizer.from_file(str(tokenizer_path)), provider=provider)
+    logged_requests = 0
     existing = load_jsonl(root / "train_sft.jsonl")
     existing_ids = {r["id"] for r in existing}
     for identifier in identifiers:
@@ -134,6 +205,8 @@ def run(artifacts, model, tokenizer_path, identifiers, report_path):
             report["error"] = str(exc)
             break
         finally:
+            report["request_log"].extend(agent.request_log[logged_requests:])
+            logged_requests = len(agent.request_log)
             dump_json(report_path, report)
     preparation = json.loads((root / "preparation_report.json").read_text(encoding="utf-8"))
     preparation["external_api"] = {k:v for k,v in report.items() if k != "events"}
@@ -155,8 +228,9 @@ def main():
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--ids", nargs="+", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--provider", choices=["configured","groq"], default="configured")
     args = parser.parse_args()
-    run(args.artifacts, args.model, args.tokenizer, args.ids, args.report)
+    run(args.artifacts, args.model, args.tokenizer, args.ids, args.report, provider=args.provider)
 
 
 if __name__ == "__main__":

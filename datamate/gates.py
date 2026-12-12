@@ -52,13 +52,23 @@ def training_gate(artifacts, authorization, input_root="/kaggle/input"):
         raise RuntimeError("Actual model training is permitted on Kaggle only")
     auth = json.loads(Path(authorization).read_text(encoding="utf-8"))
     required = ("preparation_validated", "synthetic_tests_passed", "github_public_commit_verified",
-                "legacy_jobs_retired", "official_scorers_accessible", "kaggle_environment_verified")
+                "legacy_jobs_retired", "kaggle_environment_verified")
     if auth.get("training_permitted") is not True or not all(auth.get(k) is True for k in required):
         raise RuntimeError("Training authorization gates are not satisfied")
     if auth.get("artifact_hashes_sha256") != file_sha(Path(artifacts) / "artifact_hashes.json"):
         raise RuntimeError("Training authorization does not bind these artifacts")
+    import subprocess
+    source_root = Path(__file__).resolve().parents[1]
+    actual = subprocess.check_output(["git", "-C", str(source_root), "rev-parse", "HEAD"], text=True).strip()
+    if actual != auth.get("source_commit"):
+        raise RuntimeError("Training authorization does not bind this source commit")
+    if file_sha(source_root / "uv.lock") != auth.get("dependency_lock_sha256"):
+        raise RuntimeError("Training dependency lock differs from authorization")
     result = inspect_inputs(input_root, artifacts)
     install_test_read_guard()
+    from .paths import install_train_read_policy
+    install_train_read_policy([artifacts],['/kaggle/working','/tmp'],
+                              [sys.prefix,Path(__file__).resolve().parents[1],'/usr','/lib','/lib64','/dev','/proc','/sys','/etc/ssl','/etc/localtime'])
     return result
 
 

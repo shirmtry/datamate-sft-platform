@@ -26,37 +26,31 @@ def main():
     manifest = manifests[0]
     if hashlib.sha256(manifest.read_bytes()).hexdigest() != ARTIFACT_HASHES_SHA256:
         raise RuntimeError("Private TRAIN artifact lock mismatch")
-    source = Path("/kaggle/working/source")
+    source = Path("/tmp/datamate_source")
     subprocess.run(["git", "clone", "https://github.com/shirmtry/datamate-sft-platform.git", str(source)], check=True)
     subprocess.run(["git", "-C", str(source), "checkout", "--detach", SOURCE_COMMIT], check=True)
     actual = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     if actual != SOURCE_COMMIT:
         raise RuntimeError("Public source commit mismatch")
-    sys.path.insert(0, str(source))
-    from datamate.gates import inspect_inputs, install_test_read_guard
-    validation = inspect_inputs(input_root, manifest.parent)
-    install_test_read_guard()
-    import torch
-    environment = {"status": "PASSED" if torch.cuda.is_available() else "BLOCKED",
-                   "torch": torch.__version__, "cuda": torch.cuda.is_available(),
-                   "devices": [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
-                   "source_commit": SOURCE_COMMIT, "artifact_validation": validation,
-                   "fine_tuning_started": False}
-    Path("/kaggle/working/readiness.json").write_text(json.dumps(environment, indent=2), encoding="utf-8")
-    if not TRAINING_PERMITTED:
-        print(json.dumps(environment))
-        return
-    # Training permission must be independently bound to the exact artifacts.
-    from datamate.training import train
-    config = json.loads((source / "kaggle/config.json").read_text(encoding="utf-8"))
-    config["model_revision"] = MODEL_REVISION
-    if not isinstance(TRAINING_AUTHORIZATION, dict) or TRAINING_AUTHORIZATION.get("source_commit") != SOURCE_COMMIT:
-        raise RuntimeError("Reviewed training authorization must bind this public source commit")
-    # Keep authorization outside the hash-bound artifact root to avoid circular hashes.
-    authorization = Path("/kaggle/working/training_authorization.json")
-    authorization.write_text(json.dumps(TRAINING_AUTHORIZATION), encoding="utf-8")
-    config["authorization_path"] = str(authorization)
-    train(config, manifest.parent, Path("/kaggle/working"), lambda stage, **kw: print(json.dumps({"stage":stage, **kw})))
+    # Install the reviewed lock into a separate Python 3.11 environment. The
+    # notebook image's CUDA 13 PyTorch is incompatible with this bnb release.
+    bootstrap = Path("/tmp/datamate_uv")
+    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check",
+                    "--target",str(bootstrap),"uv==0.9.17"],check=True)
+    env = dict(os.environ, UV_PROJECT_ENVIRONMENT="/tmp/datamate_venv", UV_CACHE_DIR="/tmp/datamate_uv_cache",
+               HF_HOME="/tmp/datamate_hf", HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false",
+               PYTHONPATH=str(bootstrap))
+    subprocess.run([sys.executable,"-m","uv","sync","--frozen","--extra","train","--extra","test",
+                    "--python","3.11"],cwd=source,env=env,check=True)
+    runner=source/"scripts/kaggle_baseline.py"
+    lock={"source_commit":SOURCE_COMMIT,"artifact_hashes_sha256":ARTIFACT_HASHES_SHA256,
+          "model_revision":MODEL_REVISION,"training_permitted":TRAINING_PERMITTED,
+          "authorization":TRAINING_AUTHORIZATION,"artifact_root":str(manifest.parent)}
+    lock_path=Path("/kaggle/working/runtime_lock.json")
+    lock_path.write_text(json.dumps(lock,indent=2),encoding="utf-8")
+    subprocess.run(["/tmp/datamate_venv/bin/python",str(runner),"--lock",str(lock_path)],
+                   cwd=source,env=env,check=True)
+
 
 
 if __name__ == "__main__":
