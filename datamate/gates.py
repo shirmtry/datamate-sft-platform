@@ -67,8 +67,12 @@ def training_gate(artifacts, authorization, input_root="/kaggle/input"):
     result = inspect_inputs(input_root, artifacts)
     install_test_read_guard()
     from .paths import install_train_read_policy
-    install_train_read_policy([artifacts],['/kaggle/working','/tmp'],
-                              [sys.prefix,Path(__file__).resolve().parents[1],'/usr','/lib','/lib64','/dev','/proc','/sys','/etc/ssl','/etc/localtime'])
+    # Kaggle's Ubuntu image exposes /lib and /etc/localtime as symlinks. Allow
+    # their resolved runtime targets through /usr without admitting symlinked
+    # training inputs or evaluation paths.
+    runtime_roots = [Path(p).resolve() for p in
+                     [sys.prefix,Path(__file__).resolve().parents[1],'/usr','/dev','/proc','/sys','/etc/ssl']]
+    install_train_read_policy([artifacts],['/kaggle/working','/tmp'],runtime_roots)
     return result
 
 
