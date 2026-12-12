@@ -13,6 +13,7 @@ SOURCE_COMMIT = "RENDER_REQUIRED"
 ARTIFACT_HASHES_SHA256 = "RENDER_REQUIRED"
 MODEL_REVISION = "RENDER_REQUIRED"
 TRAINING_PERMITTED = False
+TRAINING_AUTHORIZATION = None
 
 
 def main():
@@ -49,7 +50,12 @@ def main():
     from datamate.training import train
     config = json.loads((source / "kaggle/config.json").read_text(encoding="utf-8"))
     config["model_revision"] = MODEL_REVISION
-    config["authorization_path"] = str(manifest.parent / "training_authorization.json")
+    if not isinstance(TRAINING_AUTHORIZATION, dict) or TRAINING_AUTHORIZATION.get("source_commit") != SOURCE_COMMIT:
+        raise RuntimeError("Reviewed training authorization must bind this public source commit")
+    # Keep authorization outside the hash-bound artifact root to avoid circular hashes.
+    authorization = Path("/kaggle/working/training_authorization.json")
+    authorization.write_text(json.dumps(TRAINING_AUTHORIZATION), encoding="utf-8")
+    config["authorization_path"] = str(authorization)
     train(config, manifest.parent, Path("/kaggle/working"), lambda stage, **kw: print(json.dumps({"stage":stage, **kw})))
 
 
