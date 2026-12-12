@@ -174,12 +174,15 @@ def prepare(train_root, cache_root, candidates_path, output, tokenizer_path, max
     journal_path.touch()
     journal = load_jsonl(journal_path)
     resumed = {r["candidate_sha256"]:r for r in journal}
+    resumed_count = len(journal)
+    imported_count = 0
     imported = {}
     if verified_artifacts:
         validate_artifacts(verified_artifacts)
         imported = {r["candidate_sha256"]:r for r in load_jsonl(Path(verified_artifacts)/"execution_journal.jsonl")}
     journal_lock = threading.Lock()
     def verify_business(item):
+        nonlocal imported_count
         business, candidates = item
         schema = (output / "cache/train" / f"{business}.schema.txt").read_text(encoding="utf-8")
         with Sandbox(output / "cache", "train", business, timeout=20) as sandbox:
@@ -198,6 +201,7 @@ def prepare(train_root, cache_root, candidates_path, output, tokenizer_path, max
                          "sandbox": prior["sandbox"] if prior else sandbox.worker_status, "verification": "fresh_independent_sandbox_execution"}
                 if event["candidate_sha256"] not in resumed:
                     with journal_lock:
+                        imported_count += bool(prior)
                         journal.append(event)
                         with journal_path.open("a", encoding="utf-8") as stream:
                             stream.write(canonical(event) + "\n")
@@ -228,7 +232,9 @@ def prepare(train_root, cache_root, candidates_path, output, tokenizer_path, max
     dump_jsonl(output / "rejected_candidates.jsonl", rejected)
     report = {"status": "PASSED", "policy": POLICY, "original_train_questions": len(questions), "original_train_answers": len(golds),
               "legacy_candidates_inspected": len(legacy), "legacy_provenance_accepted_for_execution": sum(map(len, by_business.values())),
-              "fresh_executions": len(journal), "matched_train_gold": sum(x["matched_official_train_gold"] for x in journal),
+              "fresh_executions": len(journal)-resumed_count-imported_count, "execution_evidence_records":len(journal),
+              "resumed_execution_records":resumed_count, "imported_verified_execution_records":imported_count,
+              "matched_train_gold": sum(x["matched_official_train_gold"] for x in journal),
               "train_sft": len(train), "development_sft": len(development), "rejected_candidates": len(rejected),
               "rejection_reasons": dict(collections.Counter(x["reason"] for x in rejected)),
               "train_allowlist": len(split["train_ids"]), "development_allowlist": len(dev_ids), "test_records_in_sft": 0,
