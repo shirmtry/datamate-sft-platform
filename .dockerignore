@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!datamate/
+!datamate/*.py
+!README.md

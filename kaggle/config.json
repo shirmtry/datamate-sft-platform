@@ -1,0 +1,14 @@
+{
+  "seed": 42,
+  "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct",
+  "max_sequence_length": 8192,
+  "epochs": 1,
+  "micro_batch_size": 1,
+  "gradient_accumulation_steps": 8,
+  "learning_rate": 0.00015,
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "lora_dropout": 0.05,
+  "eval_steps": 25,
+  "max_new_tokens": 768
+}

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datamate-sft-platform"
+version = "0.2.0"
+description = "TRAIN-only verified program synthesis and Kaggle training gates"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "numpy==1.26.4; python_version < '3.13'",
+  "numpy==2.2.6; python_version >= '3.13'",
+  "pandas==3.0.6",
+  "openpyxl==3.1.5",
+  "psutil==7.2.2",
+  "requests==2.34.2",
+  "tokenizers==0.21.4",
+]
+
+[project.optional-dependencies]
+train = ["torch==2.11.0", "transformers==4.51.3", "peft==0.15.2", "accelerate==1.6.0", "bitsandbytes==0.45.5"]
+test = ["pytest==8.4.2"]
+
+[project.scripts]
+datamate = "datamate.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["datamate*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

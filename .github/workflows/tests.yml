@@ -1,0 +1,23 @@
+name: Synthetic source checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.17"
+      - run: uv sync --frozen --extra test
+      - run: uv run --frozen --extra test pytest -q
+      - run: python scripts/source_checks.py
